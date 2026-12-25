@@ -34,6 +34,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       stateTime: 0,
       grace: 0, // cannot be knocked over again while this is above 0
       ropeGrace: 0, // enemy rope passes underneath
+      snag: 0, // how long an enemy rope has been leaning on it
       tumbleFor: 0,
       roll: 0, // accumulated tumble angle, for drawing
       bracing: false,
@@ -43,6 +44,8 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       hang: 0, // metres below the platform while dangling
       rim: 0, // angle of the point on the rim it hangs from
       rimInner: false, // hanging inside the hole
+      towX: 0, // a dangling partner's weight, as a drift speed under the feet
+      towZ: 0,
       hitBy: null, // { team, seat, how, at }
       lastPull: false,
     };
@@ -54,7 +57,14 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
   let time = 0;
   let shrinkIndex = 0;
   let warned = -1;
+  let lastDrop = -1; // when a ring last fell
   let result = null;
+
+  // A ring keeps the same share of the floor whether or not there is a hole in it.
+  const ringAt = (share) => def.hole + (def.radius - def.hole) * share;
+  // Early knocks are for laughs, late ones finish the round. 0 at the start, 1 at the end.
+  const lateness = () => clamp((time - ROUND.heatFrom) / (ROUND.heatTo - ROUND.heatFrom), 0, 1);
+  const between = ([from, to]) => from + (to - from) * lateness();
 
   const emit = (type, data) => events.push({ type, time, ...data });
   const offPlatform = (x, z) => {
@@ -67,6 +77,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     b.stateTime = 0;
     b.tumbleFor = BODY.tumbleTime * clamp(0.75 + power * 0.03, 0.75, 1.3);
     b.bracing = false;
+    b.snag = 0;
     if (by) b.hitBy = { team: by.team, seat: by.id, how, at: time };
   }
 
@@ -84,11 +95,17 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
         b.vx -= (b.vx / speed) * drop;
         b.vz -= (b.vz / speed) * drop;
       }
+      b.vx += b.towX * 3 * STEP;
+      b.vz += b.towZ * 3 * STEP;
     } else {
       const top = BODY.runSpeed * (b.bracing ? BRACE.speedScale : 1);
-      const accel = (speed > BODY.launchSpeed && !b.bracing ? BODY.launchedAccel : BODY.runAccel) * arena.grip;
-      const dx = ix * top - b.vx;
-      const dz = iz * top - b.vz;
+      // Feet must not brake a sling. Going with the flight keeps the speed, and a
+      // sock whose partner has planted and pulled is yanked half off its feet.
+      const yanked = bodies[partnerOf(b.id)].bracing && ropes[b.team].stretch > 0.4;
+      const flying = speed > BODY.launchSpeed || (speed > BODY.runSpeed * 1.05 && ix * b.vx + iz * b.vz > 0);
+      const accel = (b.bracing ? BODY.runAccel : flying ? BODY.launchedAccel : yanked ? BODY.yankedAccel : BODY.runAccel) * arena.grip;
+      const dx = ix * top + b.towX - b.vx;
+      const dz = iz * top + b.towZ - b.vz;
       const d = Math.hypot(dx, dz);
       if (d > 0) {
         const change = Math.min(d, accel * STEP);
@@ -176,7 +193,10 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
         fx += (u.x + v.x) * T;
         fz += (u.z + v.z) * T;
       });
-      if (!touched) continue;
+      if (!touched) {
+        e.snag = Math.max(0, e.snag - STEP * 2);
+        continue;
+      }
       push(e, fx, fz);
 
       // How fast is the line between the two ends sweeping into this sock?
@@ -199,13 +219,23 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
         const lead = Math.hypot(a.vx, a.vz) > Math.hypot(b.vx, b.vz) ? a : b;
         const power = sweep + T * 0.06;
         const m = massOf(e) > 1 ? 1.6 : 1;
-        e.vx += (nx * power * HIT.tripScale) / m;
-        e.vz += (nz * power * HIT.tripScale) / m;
+        const throwBy = (power * HIT.tripScale * between(HIT.heat)) / m;
+        e.vx += nx * throwBy;
+        e.vz += nz * throwBy;
         e.vy = HIT.tripLift * clamp(power / 9, 0.6, 1.25);
         e.y = 0.03;
         e.ropeGrace = 0.7;
         knock(e, lead, 'clothesline', power);
         emit('clothesline', { seat: e.id, by: lead.id, power, x: e.x, z: e.z });
+      } else if (T > 0.5 && e.state === 'up' && (e.snag += STEP) > ROPE.snagTime) {
+        // Leaning on a line is a stalemate that nobody enjoys: hop over it.
+        e.snag = 0;
+        e.vy = ROPE.hop;
+        const back = Math.max(0, e.vx * nx + e.vz * nz) + ROPE.hopSpeed;
+        e.vx -= nx * back;
+        e.vz -= nz * back;
+        e.y = 0.03;
+        e.ropeGrace = 0.6;
       }
     }
   }
@@ -244,7 +274,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     const hard = closing > (friendly ? 11 : 6.5);
     const strike = (from, to, speed, sx, sz) => {
       if (!hard || speed < BODY.launchSpeed || to.grace > 0 || to.state !== 'up') return false;
-      const extra = closing * (HIT.slamScale - 1) + 2;
+      const extra = (closing * (HIT.slamScale - 1) + 2) * between(HIT.heat);
       to.vx += (sx * extra) / massOf(to);
       to.vz += (sz * extra) / massOf(to);
       to.vy = HIT.slamLift * clamp(closing / 11, 0.6, 1.4);
@@ -262,6 +292,8 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
   function goOver(b) {
     const mate = bodies[partnerOf(b.id)];
     const recent = b.hitBy && time - b.hitBy.at < 3 ? b.hitBy : null;
+    const onItsFeet = b.state === 'up';
+    const mateHung = mate.state === 'dangle';
     b.stateTime = 0;
     b.bracing = false;
     b.rim = Math.atan2(b.z, b.x);
@@ -283,17 +315,19 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       lost.vy = Math.min(lost.vy, 1.5);
     }
     outAt[b.team] = time;
-    // Being hauled over by your own falling partner counts for whoever hit them.
+    // Walked over the edge by the partner's weight, rather than hit or left without a floor.
+    // It still counts for whoever sent the partner over.
     const credit = recent || (mate.hitBy && time - mate.hitBy.at < 6 ? mate.hitBy : null);
-    const how = !credit || credit.team === b.team ? 'self' : recent ? credit.how : 'dragged';
-    emit('out', { team: b.team, seat: b.id, by: how === 'self' ? null : credit.seat, how, x: b.x, z: b.z });
+    const enemy = credit && credit.team !== b.team;
+    const how = onItsFeet && mateHung && time - lastDrop > 0.4 ? 'dragged' : enemy ? (recent ? credit.how : 'dragged') : 'self';
+    emit('out', { team: b.team, seat: b.id, by: enemy ? credit.seat : null, how, x: b.x, z: b.z });
   }
 
   function dangle(b, input) {
     const mate = bodies[partnerOf(b.id)];
     const edge = b.rimInner ? arena.hole : arena.radius;
     const away = b.rimInner ? -1 : 1;
-    if (mate.state === 'up' && mate.bracing) b.hang -= DANGLE.haulSpeed * STEP;
+    if (mate.state === 'up' && mate.bracing) b.hang -= DANGLE.haulSpeed * between(DANGLE.tire) * STEP;
     else if (b.bracing) b.hang -= DANGLE.climbSpeed * STEP;
     else if (b.hang < DANGLE.depth) b.hang = Math.min(DANGLE.depth, b.hang + DANGLE.dropSpeed * STEP);
 
@@ -322,12 +356,16 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     const dz = b.z - mate.z;
     const d = Math.hypot(dx, dz) || 1;
     const far = clamp((d - 1) / 2.5, 0.25, 1);
-    let drag = (DANGLE.drag + DANGLE.dragGrowth * b.stateTime) * (0.45 + 0.55 * arena.grip) * far;
-    if (d > ROPE.rest) drag += (d - ROPE.rest) * ROPE.stiffness;
-    if (mate.bracing) drag *= DANGLE.braceDrag;
-    if (mate.y < 0.05 || mate.state === 'tumble') {
-      mate.vx += (dx / d) * drag * STEP;
-      mate.vz += (dz / d) * drag * STEP;
+    // The weight is a drift, not a force: legs that can stop a sprint would cancel
+    // any force completely until it suddenly won.
+    const hold = mate.bracing ? DANGLE.braceDrag : 1;
+    const tow = (DANGLE.drag + DANGLE.dragGrowth * b.stateTime) * far * hold;
+    mate.towX = (dx / d) * tow;
+    mate.towZ = (dz / d) * tow;
+    if (d > ROPE.rest && mate.y < 0.05) {
+      const spring = (d - ROPE.rest) * ROPE.stiffness * hold;
+      mate.vx += (dx / d) * spring * STEP;
+      mate.vz += (dz / d) * spring * STEP;
     }
 
     if (b.hang <= 0 && b.stateTime > 0.35) {
@@ -339,8 +377,11 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       b.z = Math.sin(b.rim) * (edge - 0.5 * away);
       b.y = 0.1;
       b.vy = 5;
-      b.vx = -Math.cos(b.rim) * 4.5 * away;
-      b.vz = -Math.sin(b.rim) * 4.5 * away;
+      // Land on the floor that is left, not beyond it.
+      const room = arena.hole > 0 ? (arena.radius - arena.hole) / 2 : arena.radius;
+      const fling = clamp((room - 0.5) / 0.42, 0.3, 4.5);
+      b.vx = -Math.cos(b.rim) * fling * away;
+      b.vz = -Math.sin(b.rim) * fling * away;
       b.hitBy = null;
       emit('rescue', { seat: b.id, by: mate.id, x: b.x, z: b.z });
     }
@@ -352,7 +393,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     arena.dropIn = null;
     if (!next) return;
     if (time >= next.at - ROUND.warn) {
-      arena.nextRadius = def.radius * next.radius;
+      arena.nextRadius = ringAt(next.radius);
       arena.dropIn = next.at - time;
       if (warned !== shrinkIndex) {
         warned = shrinkIndex;
@@ -360,7 +401,8 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       }
     }
     if (time >= next.at) {
-      arena.radius = def.radius * next.radius;
+      arena.radius = ringAt(next.radius);
+      lastDrop = time;
       shrinkIndex++;
       emit('shrink', { radius: arena.radius });
     }
@@ -376,6 +418,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       const input = inputs[b.id] || { x: 0, z: 0, pull: false };
       if (b.state !== 'fall') updateGrip(b, input);
       if (onFeet(b)) move(b, input);
+      b.towX = b.towZ = 0;
     }
     ropeForces(0);
     ropeForces(1);
@@ -386,6 +429,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
         dangle(b, inputs[b.id] || { x: 0, z: 0, pull: false });
         continue;
       }
+      if (b.state === 'fall' && b.y < -30) continue; // long gone
       const speed = Math.hypot(b.vx, b.vz);
       if (speed > BODY.maxSpeed) {
         b.vx *= BODY.maxSpeed / speed;

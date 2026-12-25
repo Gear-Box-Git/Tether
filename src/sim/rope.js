@@ -19,8 +19,9 @@ const touchRadius = BODY.radius + ROPE.thickness;
 function link(p, q, max, wp, wq) {
   const dx = q.x - p.x;
   const dz = q.z - p.z;
-  const d = Math.hypot(dx, dz);
-  if (d <= max || d === 0) return;
+  const d2 = dx * dx + dz * dz;
+  if (d2 <= max * max || d2 === 0) return;
+  const d = Math.sqrt(d2);
   const k = (d - max) / d / (wp + wq);
   p.x += dx * k * wp;
   p.z += dz * k * wp;
@@ -44,16 +45,19 @@ export function shapeRope(rope, a, b, obstacles, dt) {
     p.touch = -1;
   }
 
-  const endA = { x: a.x, z: a.z };
-  const endB = { x: b.x, z: b.z };
-  const at = (i) => (i < 0 ? endA : i >= n ? endB : nodes[i]);
-  const weight = (i) => (i < 0 || i >= n ? 0 : 1);
+  // Socks too far from the line to matter this step are left out of the passes.
+  const near = obstacles.filter((o) => {
+    const reach = touchRadius + 0.4;
+    if (o.x < Math.min(a.x, b.x) - reach - rope.rest || o.x > Math.max(a.x, b.x) + reach + rope.rest) return false;
+    return nodes.some((p) => (p.x - o.x) ** 2 + (p.z - o.z) ** 2 < reach * reach);
+  });
 
   for (let pass = 0; pass < 14; pass++) {
-    if (pass % 2) for (let i = n - 1; i >= -1; i--) link(at(i), at(i + 1), max, weight(i), weight(i + 1));
-    else for (let i = -1; i < n; i++) link(at(i), at(i + 1), max, weight(i), weight(i + 1));
+    // Alternate direction so that neither end is favoured.
+    if (pass % 2) for (let i = n; i >= 0; i--) link(i ? nodes[i - 1] : a, i < n ? nodes[i] : b, max, i ? 1 : 0, i < n ? 1 : 0);
+    else for (let i = 0; i <= n; i++) link(i ? nodes[i - 1] : a, i < n ? nodes[i] : b, max, i ? 1 : 0, i < n ? 1 : 0);
 
-    for (const o of obstacles) {
+    for (const o of near) {
       for (let i = 0; i < n; i++) {
         const p = nodes[i];
         const dx = p.x - o.x;
@@ -67,7 +71,7 @@ export function shapeRope(rope, a, b, obstacles, dt) {
         let nz = dz / d;
         const bx = p.px - (o.x - o.vx * dt);
         const bz = p.pz - (o.z - o.vz * dt);
-        const bd = Math.hypot(bx, bz);
+        const bd = Math.sqrt(bx * bx + bz * bz);
         if (bd > touchRadius * 0.8 && nx * bx + nz * bz < 0) {
           nx = bx / bd;
           nz = bz / bd;
@@ -82,8 +86,8 @@ export function shapeRope(rope, a, b, obstacles, dt) {
   let length = 0;
   let touching = false;
   for (let i = -1; i < n; i++) {
-    const p = at(i);
-    const q = at(i + 1);
+    const p = i < 0 ? a : nodes[i];
+    const q = i + 1 < n ? nodes[i + 1] : b;
     length += Math.hypot(q.x - p.x, q.z - p.z);
   }
   for (const p of nodes) {
