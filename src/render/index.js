@@ -177,7 +177,8 @@ export function createRenderer(canvas) {
         if (b.state !== 'fall' && (winner === null || b.team === winner)) far = Math.max(far, Math.min(5, Math.hypot(b.x - focus.x, b.z - focus.z)));
       }
       reach = cut ? far : reach + (far - reach) * (1 - Math.exp(-dt * 3));
-      spot.copy(focus).setY(1.35);
+      // The result card covers the bottom of the frame, so aim below their feet.
+      spot.copy(focus).setY(-0.1 + portrait * 0.6);
       around(spot, 9.6 + reach * (1.3 + portrait * 2.2) + portrait * 2 - 1.1 * smooth(Math.min(1, orbit / 3)), 0.2, yaw);
       want.fov = 34 + portrait * 6;
     }

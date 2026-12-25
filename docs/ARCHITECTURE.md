@@ -9,7 +9,7 @@ elastic washing line. Each sock has two verbs: **move** and **pull**.
 - **Slingshot**: your partner runs away to stretch the line, you pull, and they become a missile.
 - **Dangle**: a sock that goes over hangs from its partner. Pull to haul it back, before the
   weight drags you over too. A pair is out only when both are over.
-- **Spin cycle**: from 30 s the outside ring shakes loose in steps, and nothing is left by 68 s.
+- **Spin cycle**: from 30 s the outside ring shakes loose in steps, down to nothing at 68 s (on the drum, down to the rim of the hole).
 
 First pair to 3 rounds wins. One person steers one sock; the computer steers any empty seat.
 
@@ -45,7 +45,7 @@ nextRadius|null, dropIn|null}`; nextRadius means the ring outside it is about to
 `{type, time, ...}`: pull{seat,stretch} clothesline{seat(victim),by,power,x,z} slam{same}
 bonk{same, hit own partner} bump{seat,by,power,x,z} land{seat,power} dangle{seat,by|null,how}
 rescue{seat,by} out{team,seat,by|null,how} shrinkWarn{radius} shrink{radius} roundOver{winner|null}.
-`how`: clothesline | slam | friendly | dragged | self. Power is about 5 (light) to 20 (huge).
+`by` may be null for `dragged` too, when nobody hit the pair first. `how`: clothesline | slam | friendly | dragged | self. Power is about 5 (light) to 20 (huge).
 
 ## Module APIs
 - `src/ai.js`: `createAI({seat, level: 0|1|2, seed})` -> `{ think(sim, humanSeats) -> {x,z,pull} }`, called every STEP.
