@@ -1,0 +1,12 @@
+{
+  "name": "tether",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A 60-second sock fight on a washing line. Two pairs, two elastic ropes, one washing machine.",
+  "scripts": {
+    "start": "node tools/serve.js",
+    "test": "node --test test/*.test.js",
+    "tournament": "node tools/tournament.js"
+  }
+}
