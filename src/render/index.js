@@ -7,7 +7,7 @@ import { createSock } from './sock.js';
 import { createLine } from './line.js';
 
 const TAU = Math.PI * 2;
-const TAG_HEIGHT = 2.35;
+const TAG_HEIGHT = 2.75;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const smooth = (t) => t * t * (3 - 2 * t);
 
@@ -111,7 +111,7 @@ export function createRenderer(canvas) {
     tilt.c = Math.cos(pitch);
     const half = Math.tan((fov * Math.PI) / 360);
     // Room for the scores along the top and for thumbs along the bottom.
-    const tt = half * (0.86 - 0.08 * tall);
+    const tt = half * (0.73 + 0.05 * tall);
     const tb = half * (0.93 - 0.05 * tall);
     const tx = half * aspect * 0.95;
     bounds.r = bounds.l = bounds.t = bounds.b = -Infinity;
@@ -186,8 +186,9 @@ export function createRenderer(canvas) {
   function menuPose(dt) {
     orbit += dt;
     const portrait = clamp((1.2 - width / height) / 0.7, 0, 1);
-    spot.set(0, 3.6, 0);
-    around(spot, 35 + portrait * 20, 0.215 + 0.05 * Math.sin(orbit * 0.17), 0.8 * Math.sin(orbit * 0.11 - 0.35));
+    // The title panel covers the bottom third, so aim low to lift the lid above it.
+    spot.set(0, -2.2 + portrait * 2, 0);
+    around(spot, 34 + portrait * 20, 0.36 + 0.05 * Math.sin(orbit * 0.17), 0.8 * Math.sin(orbit * 0.11 - 0.35));
     want.fov = 36 + portrait * 6;
   }
 
