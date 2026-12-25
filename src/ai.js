@@ -8,14 +8,19 @@ import { createRng } from './sim/rng.js';
 // share one plan. Next to a human there is no shared plan to rely on, so the
 // computer reads the human's body language and takes the other half of the move.
 
+// `haul` is how long it gapes before pulling a dangling partner up.
+// `mercy` is how long a pair leaves a sock alone after it was last down.
 const SKILL = [
   // gentle
-  { react: 0.4, replan: 0.22, aim: 0.3, smooth: 0.1, dodge: 0.3, save: 0.3, blunder: 0.36, rest: 1.5, stretch: 1.3, align: 0.5, pace: 0.82, variety: 0.9 },
+  { react: 0.5, replan: 0.24, aim: 0.45, smooth: 0.11, dodge: 0.1, save: 0.15, blunder: 0.55, rest: 8, stretch: 0.8, align: 0.5, pace: 0.74, variety: 0.9, mercy: 5, haul: 1.3 },
   // normal
-  { react: 0.21, replan: 0.14, aim: 0.13, smooth: 0.075, dodge: 0.6, save: 0.65, blunder: 0.17, rest: 0.9, stretch: 1.7, align: 0.32, pace: 1, variety: 0.55 },
+  { react: 0.32, replan: 0.16, aim: 0.24, smooth: 0.08, dodge: 0.35, save: 0.45, blunder: 0.28, rest: 2.2, stretch: 1.6, align: 0.36, pace: 0.94, variety: 0.55, mercy: 1.8, haul: 0.45 },
   // mean
-  { react: 0.11, replan: 0.1, aim: 0.05, smooth: 0.055, dodge: 0.9, save: 0.95, blunder: 0.05, rest: 0.4, stretch: 1.9, align: 0.22, pace: 1, variety: 0.3 },
+  { react: 0.15, replan: 0.1, aim: 0.08, smooth: 0.055, dodge: 0.7, save: 0.85, blunder: 0.12, rest: 0.9, stretch: 1.9, align: 0.22, pace: 1, variety: 0.3, mercy: 0.8, haul: 0.25 },
 ];
+// Beside a person it is always this good. The level sets the enemy: a partner that
+// changed with it would pull against the difficulty, and a clumsy one is only a burden.
+const PARTNER = { ...SKILL[2], react: 0.13, aim: 0.05, save: 0.95, blunder: 0.05, rest: 0.3, mercy: 0, haul: 0.13 };
 
 const HALF = 2.3; // half the width of a sweep: just enough to keep the line taut
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -49,12 +54,16 @@ export function createAI({ seat, level = 1, seed = 1 }) {
   let foes;
   let human = false; // is my partner a person?
   let seen; // where I believe each enemy is, refreshed when I think
+  let camps; // where each enemy has been hanging about, and since when
+  let downAt; // when each enemy was last off its feet
   let watches; // how long each danger has been in sight
   let out; // smoothed stick
   let dodge; // { x, z, until }
   let greedy; // forgets about the edge until this time
   let stretchFor; // how long the human has been leaning on the line
   let firing; // I am the anchor and the shot is off: { until }
+  let balks; // slings in a row that the human fought all the way
+  let wary; // I take them at their word, and leave their line alone, until this time
   let loadFor; // the human is planted and I am running the line out
   let orbit;
   const passing = {}; // which side of each enemy I am slipping by
@@ -67,11 +76,15 @@ export function createAI({ seat, level = 1, seed = 1 }) {
     nextThink = sim.time + rng() * 0.15;
     seen = {};
     watches = {};
+    downAt = {};
+    camps = {};
     out = { x: 0, z: 0 };
     dodge = null;
     greedy = 0;
     stretchFor = 0;
     firing = null;
+    balks = 0;
+    wary = 0;
     loadFor = 0;
     orbit = rng() < 0.5 ? 1 : -1;
     pulling = false;
@@ -134,7 +147,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
 
   // Shouldering an enemy does nothing for anyone, so slide past instead.
   function sidestep(want) {
-    if (safeRadius() - sim.arena.hole < 2.2 || Math.hypot(me.vx, me.vz) > BODY.launchSpeed) return want;
+    if (safeRadius() - sim.arena.hole < 2.2 || Math.hypot(me.vx, me.vz) > BODY.landSpeed) return want;
     let { x, z } = want;
     for (const e of foes) {
       if (!onFeet(e)) continue;
@@ -181,6 +194,8 @@ export function createAI({ seat, level = 1, seed = 1 }) {
 
   function observe() {
     for (const e of foes) {
+      if (e.state !== 'up') downAt[e.id] = sim.time;
+      if (!camps[e.id] || dist(camps[e.id], e) > 2.6) camps[e.id] = { x: e.x, z: e.z, since: sim.time };
       const old = seen[e.id];
       // The aiming error wanders slowly; noise that changed every look would twitch.
       const ex = (old?.ex ?? 0) * 0.85 + (rng() - 0.5) * skill.aim * 1.5;
@@ -205,10 +220,13 @@ export function createAI({ seat, level = 1, seed = 1 }) {
     let best = null;
     for (const e of foes) {
       if (e.state === 'dangle' || e.state === 'fall') continue;
+      // A sock that will not leave its spot is asking for it, and gets no mercy.
+      const camping = sim.time - (camps[e.id]?.since ?? sim.time) > 5;
+      if (sim.time - (downAt[e.id] ?? -9) < skill.mercy * (camping ? 0.25 : 1)) continue;
       const d = dist(mid, e);
       const u = unit(e.x - mid.x, e.z - mid.z);
       const alone = sim.bodies[partnerOf(e.id)].state !== 'up';
-      let common = edgeBonus(e, u.x, u.z) + (alone ? 0.7 : 0) - d * 0.06;
+      let common = edgeBonus(e, u.x, u.z) + (alone ? 0.7 : 0) + (camping ? 0.8 : 0) - d * 0.06;
       if (e.state === 'tumble' || e.grace > 0.3) common -= 0.5;
 
       const sweep = 1 + common + rng() * skill.variety;
@@ -223,7 +241,8 @@ export function createAI({ seat, level = 1, seed = 1 }) {
       if (loadR > safeRadius() - 0.4 || gap > 7 || gap < 1.6) continue;
       if (sim.arena.hole && crossesHole(near.x + back.x * 5.6, near.z + back.z * 5.6, e.x, e.z)) continue;
       const lined = ((far.x - near.x) * back.x + (far.z - near.z) * back.z) / (dist(far, near) || 1);
-      const sling = 1.4 + common + lined * 0.4 + rng() * skill.variety;
+      // An anchor cannot step aside.
+      const sling = 1.4 + (e.bracing ? 0.5 : 0) + common + lined * 0.4 + rng() * skill.variety;
       if (sling > best.score) best = { type: 'sling', score: sling, target: e.id, anchor: near.id, missile: far.id, u: { x: -back.x, z: -back.z } };
     }
     if (!best) return null;
@@ -250,7 +269,8 @@ export function createAI({ seat, level = 1, seed = 1 }) {
   function endPlan(rest = skill.rest * (0.5 + rng())) {
     board.plan = null;
     board.endedAt = sim.time;
-    board.restUntil = sim.time + rest;
+    // Nobody rests while there is an easy target standing about.
+    board.restUntil = sim.time + Math.min(rest, foes.some((e) => camps[e.id] && sim.time - camps[e.id].since > 5) ? 1.5 : rest);
   }
 
   function setPhase(plan, phase) {
@@ -266,7 +286,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
     if (plan) {
       const e = sim.bodies[plan.target];
       const age = sim.time - plan.born;
-      if (e.state === 'dangle' || e.state === 'fall' || age > 5) endPlan(0);
+      if (e.state === 'dangle' || e.state === 'fall' || age > 5) endPlan(e.state === 'dangle' ? undefined : 0);
       else if (me.state !== 'up' || mate.state !== 'up') endPlan(0);
       else if (plan.type === 'sweep') manageSweep(plan, e);
       else manageSling(plan, e);
@@ -289,7 +309,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
     } else {
       const ahead = (t.x - mid.x) * plan.u.x + (t.z - mid.z) * plan.u.z;
       if (ahead < -1.1 || e.state === 'tumble') endPlan();
-      else if (inPhase > 1.9) endPlan(0);
+      else if (inPhase > 1.9) endPlan(skill.rest * 0.4);
     }
   }
 
@@ -305,7 +325,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
       const stretch = sim.ropes[teamOf(seat)].stretch;
       const clear = inPhase > 2 ? 0.75 : skill.align;
       if (stretch > (inPhase > 1.6 ? 1 : skill.stretch) && off < clear && anchor.grip > 0.3) setPhase(plan, 'fire');
-      else if (inPhase > 2.8) endPlan(0);
+      else if (inPhase > 2.8) endPlan(skill.rest * 0.4);
     } else if (inPhase > 1.1) endPlan();
   }
 
@@ -398,8 +418,13 @@ export function createAI({ seat, level = 1, seed = 1 }) {
       const passed = (mate.x - me.x) * firing.x + (mate.z - me.z) * firing.z < 0.2;
       if (sim.time < firing.until && !passed) {
         act.pull = true;
+        firing.with += Math.cos(mate.facing) * away.x + Math.sin(mate.facing) * away.z < 0 ? 1 : -1;
         return { x: 0, z: 0 };
       }
+      // Winding up and running away look the same until the line goes. Someone who
+      // wants a sling turns into it. Someone who does not should not get another.
+      balks = firing.with > 0 ? 0 : balks + 1;
+      if (balks) wary = sim.time + Math.min(30, 9 * balks);
       firing = null;
       stretchFor = 0;
     }
@@ -413,7 +438,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
       if (!foe) return null;
       const t = look(foe);
       const coming = speed > BODY.launchSpeed * 0.8 && homing > 0;
-      if (coming || loadFor > 0.55 || (rope.stretch > 2.4 && loadFor > skill.react * 0.5)) return fly(t, 0);
+      if (coming || loadFor > 0.55 || (rope.stretch > 1.8 && loadFor > skill.react * 0.5)) return fly(t, 0);
       const back = unit(mate.x - t.x, mate.z - t.z);
       return toward(mate.x + back.x * 7, mate.z + back.z * 7, 1);
     }
@@ -427,7 +452,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
     const prey = bestFoe(mate);
     const hunt = prey ? unit(prey.x - mate.x, prey.z - mate.z) : null;
     const charging = hunt && hunt.x * nx + hunt.z * nz > 0.45;
-    if (gap > 2.2 && leaning && !charging && Math.hypot(mate.vx, mate.vz) < BODY.launchSpeed) {
+    if (sim.time > wary && gap > 2.2 && leaning && !charging && Math.hypot(mate.vx, mate.vz) < BODY.launchSpeed) {
       // Slack is coming out of the line: stand firm now, and the stretch will come.
       if (gap > ROPE.rest + 0.4) stretchFor += STEP;
       if (!notice('lean', true, skill.react * 0.6)) return null;
@@ -446,7 +471,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
       // Wait for the shot, but never so long that the human wonders if I noticed.
       const ripe = rope.stretch > skill.stretch;
       if (me.grip > 0.3 && ((lined && ripe && stretchFor > skill.react) || stretchFor > 0.75 + skill.react)) {
-        firing = { until: sim.time + 0.62, x: away.x, z: away.z };
+        firing = { until: sim.time + 0.62, x: away.x, z: away.z, with: 0 };
         act.pull = true;
         return { x: 0, z: 0 };
       }
@@ -459,14 +484,36 @@ export function createAI({ seat, level = 1, seed = 1 }) {
 
     // They run from the enemy: fleeing or winding up, the answer is the same. Do not
     // trot along beside them. Stay between, so that the line runs out behind them.
-    const retreating = hunt && Math.hypot(mate.vx, mate.vz) > 2.5 && hunt.x * nx + hunt.z * nz < 0.1;
+    const retreating = sim.time > wary && hunt && Math.hypot(mate.vx, mate.vz) > 2.5 && hunt.x * nx + hunt.z * nz < 0.1;
     if (notice('retreat', retreating, skill.react * 0.7)) {
       const t = look(prey);
       const shot = unit(t.x - mate.x, t.z - mate.z);
       const k = clamp(dist(mate, t) - 2, 1.5, 5);
       return toward(mate.x + shot.x * k, mate.z + shot.z * k, 0.85);
     }
-    return null;
+    return offer(prey);
+  }
+
+  // They stand their ground. Go and lean on the line behind them, with the enemy in front:
+  // the whole move is there for one press of pull. This is how a new player finds it.
+  function offer(prey) {
+    const settled = prey && Math.hypot(mate.vx, mate.vz) < 1.8 && mate.grip > 0.3;
+    if (!notice('offer', settled, 0.25)) return null;
+    const t = look(prey);
+    if (dist(mate, t) > 8) return null;
+    const back = unit(mate.x - t.x, mate.z - t.z);
+    const x = mate.x + back.x * 5;
+    const z = mate.z + back.z * 5;
+    if (!inside(x, z, 0.7) || (sim.arena.hole && crossesHole(x, z, t.x, t.z))) return null;
+    // Round the person, not through them.
+    const rx = me.x - mate.x;
+    const rz = me.z - mate.z;
+    if (rx * back.x + rz * back.z < 0) {
+      const turn = rx * back.z - rz * back.x > 0 ? 1 : -1;
+      const r = unit(rx, rz);
+      return limit({ x: -r.z * turn + r.x * clamp(3 - dist(me, mate), -0.4, 0.6), z: r.x * turn + r.z * clamp(3 - dist(me, mate), -0.4, 0.6) });
+    }
+    return toward(x, z, 1, 0.5);
   }
 
   // Take the other side of whoever the human is running at, and keep level.
@@ -502,8 +549,19 @@ export function createAI({ seat, level = 1, seed = 1 }) {
     if (floor - sim.arena.hole > 2.1) return null;
     const mid = sim.arena.hole ? (sim.arena.hole + floor) / 2 : 0;
     const r = unit(me.x, me.z);
+    const go = toward(r.x * mid, r.z * mid, 1, 0.35); // panic makes everyone quick
+    const prey = bestFoe(me);
+    if (prey && prey.state === 'up' && me.state === 'up') {
+      const f = look(prey);
+      if (sim.arena.hole) {
+        // Charge along what is left of the ring, the short way round.
+        const turn = r.x * f.z - r.z * f.x > 0 ? 1 : -1;
+        return limit({ x: go.x - r.z * turn, z: go.z + r.x * turn });
+      }
+      // From the middle, shoulder them out. From the edge, get to the middle first.
+      if (Math.hypot(me.x, me.z) < Math.hypot(f.x, f.z) + 0.2) return toward(f.x, f.z, 1, 0.2);
+    }
     const turn = sim.arena.hole ? orbit * 0.5 : 0;
-    const go = toward(r.x * mid, r.z * mid, skill.pace, 0.35);
     return limit({ x: go.x - r.z * turn, z: go.z + r.x * turn });
   }
 
@@ -616,7 +674,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
       const r = Math.hypot(me.x, me.z) || 1;
       // Away from my partner, and never towards another edge.
       const home = sim.arena.hole ? inward : unit(inward.x * 0.7 - me.x / r * 0.6, inward.z * 0.7 - me.z / r * 0.6);
-      if (!notice('haul', true, human ? Math.min(0.2, skill.react) : skill.react)) return { x: home.x * 0.4, z: home.z * 0.4 };
+      if (!notice('haul', true, skill.haul)) return { x: home.x * 0.4, z: home.z * 0.4 };
       // Pull until the grip is gone, then lean away on foot until it is worth another go.
       act.pull = !me.spent && (pulling || me.grip > 0.35);
       return home;
@@ -645,6 +703,12 @@ export function createAI({ seat, level = 1, seed = 1 }) {
     if (dodge && !busy) return dodge;
 
     if (human && mate.state === 'up') {
+      // With the hole between us, one pull from them would post me straight down it.
+      if (sim.arena.hole && !firing && crossesHole(me.x, me.z, mate.x, mate.z)) {
+        const turn = me.x * mate.z - me.z * mate.x > 0 ? 1 : -1;
+        const r = unit(me.x, me.z);
+        return limit({ x: -r.z * turn + r.x * 0.3, z: r.x * turn + r.z * 0.3 });
+      }
       const answer = answerHuman(act);
       if (answer) return answer;
       if (plan) return sweepWithHuman(plan) || loiter();
@@ -664,8 +728,7 @@ export function createAI({ seat, level = 1, seed = 1 }) {
     foes = [sim.bodies[foeSeats[0]], sim.bodies[foeSeats[1]]];
     human = humanSeats ? (humanSeats.has ? humanSeats.has(mateSeat) : humanSeats.includes(mateSeat)) : false;
 
-    // A gentle enemy is kind, but a gentle partner is only a burden.
-    skill = SKILL[human ? Math.max(1, own) : own];
+    skill = human ? PARTNER : SKILL[own];
 
     if (sim.time >= nextThink) {
       nextThink = sim.time + skill.replan * (0.85 + rng() * 0.3);

@@ -5,7 +5,7 @@ const KEYSETS = {
   wasd: { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], pull: ['Space'] },
   arrows: {
     up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'],
-    pull: ['Enter', 'NumpadEnter', 'ShiftRight', 'ControlRight'],
+    pull: ['Enter', 'NumpadEnter', 'ShiftRight'],
   },
 };
 const DIRECTIONS = ['up', 'down', 'left', 'right'];
@@ -32,8 +32,9 @@ export function createInput(root) {
 
   // ---- Keyboard ----
   addEventListener('keydown', (e) => {
-    // Leave browser shortcuts alone, but right Ctrl is a pull key, so it may be down on purpose.
-    if (e.metaKey || e.altKey || (e.ctrlKey && e.code !== 'ControlRight' && !held.has('ControlRight'))) return;
+    // Leave browser shortcuts alone. This is also why Ctrl is not a pull key: Ctrl+W closes the page.
+    if (e.metaKey) held.clear(); // macOS never sends key-ups for keys let go while Cmd is down
+    if (e.metaKey || e.altKey || e.ctrlKey) return;
     if (!keyboardSeen) {
       keyboardSeen = true;
       devicesChanged();
@@ -50,7 +51,7 @@ export function createInput(root) {
       e.preventDefault();
     }
     held.add(e.code);
-    if (e.code === 'Escape' || (e.code === 'KeyP' && mode === 'play')) {
+    if (e.code === 'Escape' || e.code === 'KeyP') {
       if (!e.repeat) press(mode === 'play' ? 'start' : 'back', 'keyboard');
       return;
     }

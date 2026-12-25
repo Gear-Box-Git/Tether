@@ -123,3 +123,63 @@ test('a round always ends, even if nobody plays', () => {
   }
   assert.ok(ROUND.shrink.at(-1).at < 70 && ROPE.reeled < ROPE.rest);
 });
+
+test('a sock steering away from the edge does not trickle over it', () => {
+  for (const arena of ['lid', 'soap', 'drum']) {
+    const sim = createSim({ seed: 1, arena });
+    place(sim, [[sim.arena.radius - 0.7, 0], [sim.arena.radius - 3.5, 0], [-6, -2], [-6, 2]]);
+    sim.bodies[0].vx = 4;
+    const events = run(sim, 1, [{ x: -1, z: 0, pull: false }, still, still, still]);
+    assert.ok(!events.some((e) => e.type === 'dangle'), arena);
+  }
+});
+
+test('running into a parked line does not trip anybody', () => {
+  const sim = createSim({ seed: 1 });
+  place(sim, [[0, -2.1], [0, 2.1], [-3, 0], [-6, 0]]);
+  const events = run(sim, 1, [still, still, { x: 1, z: 0, pull: false }, still]);
+  assert.ok(!events.some((e) => e.type === 'clothesline'));
+});
+
+// Seat 1 stretches the line behind seat 0, who then holds pull and never lets go.
+function slingPast(target, each, targetInput = still) {
+  const sim = createSim({ seed: 1 });
+  place(sim, [[0, 0], [-4, 0], target, [target[0] + 1.5, target[1] + 2]]);
+  const back = { x: -1, z: 0, pull: false };
+  const go = { x: 1, z: 0, pull: false };
+  return run(sim, 1.5, (s) => (s.time < 0.5 ? [still, back, targetInput, still] : [{ ...still, pull: true }, go, targetInput, still]), each);
+}
+
+test('a held pull lets the slung sock fly on past its anchor', () => {
+  let speed = 0;
+  slingPast([8, -5], (s) => {
+    if (s.bodies[1].x > 3 && !speed) speed = s.bodies[1].vx;
+  });
+  assert.ok(speed > BODY.launchSpeed, `only ${speed} three metres out`);
+});
+
+test('a slung sock floors an enemy, bracing or not, and bends towards a near miss', () => {
+  for (const pull of [false, true]) {
+    const events = slingPast([4, 1.3], null, { ...still, pull });
+    assert.ok(events.some((e) => e.type === 'slam' && e.seat === 2 && e.by === 1), `bracing ${pull}`);
+  }
+});
+
+test('a rescued sock comes back the right way up', () => {
+  const sim = createSim({ seed: 1 });
+  place(sim, [[-8.7, 0], [-5, 0], [6, -2], [6, 2]]);
+  Object.assign(sim.bodies[0], { state: 'tumble', tumbleFor: 1, vx: -6, roll: 2 });
+  const events = run(sim, 4, [still, { ...still, pull: true }, still, still]);
+  assert.ok(events.some((e) => e.type === 'rescue'));
+  assert.equal(sim.bodies[0].roll, 0);
+});
+
+test('the last tile goes from its edge, so standing further in wins', () => {
+  // On the drum, where four socks fit on it without shoving each other off.
+  const sim = createSim({ seed: 1, arena: 'drum' });
+  const marks = [[2.05, 0], [0, 2.05], [-2.6, 0], [0, -2.6]];
+  run(sim, 70, [still, still, still, still], (s) => {
+    marks.forEach(([x, z], i) => s.bodies[i].state === 'up' && Object.assign(s.bodies[i], { x, z, vx: 0, vz: 0 }));
+  });
+  assert.equal(sim.result.winner, 0);
+});

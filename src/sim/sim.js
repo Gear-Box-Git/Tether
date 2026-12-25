@@ -1,4 +1,4 @@
-import { STEP, BODY, BRACE, ROPE, HIT, DANGLE, ROUND, ARENAS, teamOf, partnerOf } from '../config.js';
+import { STEP, BODY, LIP, BRACE, ROPE, HIT, DANGLE, ROUND, ARENAS, teamOf, partnerOf } from '../config.js';
 import { createRng } from './rng.js';
 import { createRope, shapeRope } from './rope.js';
 
@@ -44,6 +44,8 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       hang: 0, // metres below the platform while dangling
       rim: 0, // angle of the point on the rim it hangs from
       rimInner: false, // hanging inside the hole
+      missile: false, // flying since it last passed launch speed
+      heft: 1, // how hard this hang pulls
       towX: 0, // a dangling partner's weight, as a drift speed under the feet
       towZ: 0,
       hitBy: null, // { team, seat, how, at }
@@ -64,12 +66,19 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
   const ringAt = (share) => def.hole + (def.radius - def.hole) * share;
   // Early knocks are for laughs, late ones finish the round. 0 at the start, 1 at the end.
   const lateness = () => clamp((time - ROUND.heatFrom) / (ROUND.heatTo - ROUND.heatFrom), 0, 1);
+  const finale = () => clamp((time - HIT.finale.from) / (HIT.finale.to - HIT.finale.from), 0, 1);
   const between = ([from, to]) => from + (to - from) * lateness();
 
   const emit = (type, data) => events.push({ type, time, ...data });
+  // The last tile goes from the outside in, so that two pairs on it do not always draw.
+  const footing = () => {
+    if (shrinkIndex < ROUND.shrink.length) return arena.radius;
+    const from = ringAt(ROUND.shrink[shrinkIndex - 2].radius);
+    return arena.radius + (from - arena.radius) * (1 - (time - lastDrop) / ROUND.lastFall);
+  };
   const offPlatform = (x, z) => {
     const r = Math.hypot(x, z);
-    return r > arena.radius || r < arena.hole;
+    return r > footing() || r < arena.hole;
   };
 
   function knock(b, by, how, power) {
@@ -90,7 +99,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     if (b.y > 0.02) {
       // In the air: no grip on anything.
     } else if (b.state === 'tumble') {
-      const drop = Math.min(speed, BODY.tumbleDrag * (0.35 + 0.65 * arena.grip) * STEP * (1 + speed * 0.25));
+      const drop = Math.min(speed, BODY.tumbleDrag * (0.6 + 0.4 * arena.grip) * STEP * (1 + speed * 0.25));
       if (speed > 0) {
         b.vx -= (b.vx / speed) * drop;
         b.vz -= (b.vz / speed) * drop;
@@ -103,21 +112,67 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       // sock whose partner has planted and pulled is yanked half off its feet.
       const yanked = bodies[partnerOf(b.id)].bracing && ropes[b.team].stretch > 0.4;
       const flying = speed > BODY.launchSpeed || (speed > BODY.runSpeed * 1.05 && ix * b.vx + iz * b.vz > 0);
-      const accel = (b.bracing ? BODY.runAccel : flying ? BODY.launchedAccel : yanked ? BODY.yankedAccel : BODY.runAccel) * arena.grip;
+      const accel = (b.bracing ? BODY.runAccel : flying ? BODY.launchedAccel : yanked ? BODY.yankedAccel : BODY.runAccel);
       const dx = ix * top + b.towX - b.vx;
       const dz = iz * top + b.towZ - b.vz;
       const d = Math.hypot(dx, dz);
-      if (d > 0) {
-        const change = Math.min(d, accel * STEP);
+      if (flying && !b.bracing && ix * b.vx + iz * b.vz > 0) {
+        // Leaning into it bends the path at the usual rate, but hardly costs any speed.
+        const ux = b.vx / speed;
+        const uz = b.vz / speed;
+        const along = clamp(dx * ux + dz * uz, -BODY.glide * STEP, accel * STEP) * arena.grip;
+        const side = clamp(dz * ux - dx * uz, -accel * STEP, accel * STEP) * arena.grip;
+        b.vx += ux * along - uz * side;
+        b.vz += uz * along + ux * side;
+      } else if (d > 0) {
+        const grip = dx * b.vx + dz * b.vz >= 0 ? arena.drive ?? arena.grip : arena.grip;
+        const change = Math.min(d, accel * grip * STEP);
         b.vx += (dx / d) * change;
         b.vz += (dz / d) * change;
       }
+      curlToes(b, ix, iz);
+      if (speed > BODY.launchSpeed) home(b);
       if (mag > 0.15) {
         const want = Math.atan2(iz, ix);
         const turn = Math.atan2(Math.sin(want - b.facing), Math.cos(want - b.facing));
         b.facing += clamp(turn, -14 * STEP, 14 * STEP);
       }
     }
+  }
+
+  function curlToes(b, ix, iz) {
+    if (bodies[partnerOf(b.id)].state === 'dangle' || Math.hypot(b.vx, b.vz) > BODY.launchSpeed) return;
+    const r = Math.hypot(b.x, b.z);
+    if (r < 1e-6) return;
+    const outer = arena.radius - r < LIP.width;
+    if (!outer && !(arena.hole > 0 && r - arena.hole < LIP.width)) return;
+    const s = outer ? 1 / r : -1 / r;
+    const ox = b.x * s;
+    const oz = b.z * s;
+    const v = b.vx * ox + b.vz * oz - (ix * ox + iz * oz > 0.1 ? LIP.creep : 0);
+    if (v <= 0) return;
+    const stop = Math.min(v, LIP.brake * STEP);
+    b.vx -= ox * stop;
+    b.vz -= oz * stop;
+  }
+
+  // Only for a sock that its partner has slung. The turn is small: aim still matters.
+  function home(b) {
+    if (bodies[partnerOf(b.id)].duck <= 0) return;
+    const dir = Math.atan2(b.vz, b.vx);
+    let best = null;
+    for (const e of bodies) {
+      if (e.team === b.team || e.state !== 'up') continue;
+      if (Math.hypot(e.x - b.x, e.z - b.z) > HIT.homing.range) continue;
+      const a = Math.atan2(e.z - b.z, e.x - b.x) - dir;
+      const off = Math.atan2(Math.sin(a), Math.cos(a));
+      if (Math.abs(off) < HIT.homing.cone && (best === null || Math.abs(off) < Math.abs(best))) best = off;
+    }
+    if (best === null) return;
+    const turn = clamp(best, -HIT.homing.turn * STEP, HIT.homing.turn * STEP);
+    const c = Math.cos(turn);
+    const s = Math.sin(turn);
+    [b.vx, b.vz] = [b.vx * c - b.vz * s, b.vx * s + b.vz * c];
   }
 
   function updateGrip(b, input) {
@@ -135,6 +190,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
   }
 
   const massOf = (b) => (b.bracing ? BRACE.mass : 1);
+  const hitMassOf = (b) => (b.bracing ? BRACE.hitMass : 1);
 
   function push(b, ax, az) {
     const m = massOf(b);
@@ -147,7 +203,16 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     const b = bodies[team * 2 + 1];
     const rope = ropes[team];
     const pulling = (a.bracing && a.state === 'up') || (b.bracing && b.state === 'up');
-    const want = pulling ? ROPE.reeled : ROPE.rest;
+    // Once a slung sock is past its anchor the line runs free again, or a pull held a
+    // moment too long would snatch it back just short of the enemy.
+    const out = (anchor, flyer) => {
+      if (!anchor.bracing) return false;
+      const dx = flyer.x - anchor.x;
+      const dz = flyer.z - anchor.z;
+      return (flyer.vx * dx + flyer.vz * dz) / (Math.hypot(dx, dz) || 1) > BODY.runSpeed;
+    };
+    const slung = out(a, b) || out(b, a);
+    const want = pulling && !slung ? ROPE.reeled : ROPE.rest;
     const rate = ((ROPE.rest - ROPE.reeled) / ROPE.reelTime) * STEP;
     rope.rest += clamp(want - rope.rest, -rate, rate);
 
@@ -214,11 +279,12 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
         nz = -nz;
       }
       sweep = (lx - e.vx) * nx + (lz - e.vz) * nz;
+      const own = lx * nx + lz * nz;
       const taut = span / ROPE.rest > ROPE.tautAt || rope.stretch > 0.4;
-      if (taut && sweep > ROPE.tripSpeed && e.state === 'up' && e.grace <= 0) {
+      if (taut && own > ROPE.tripOwn && sweep > ROPE.tripSpeed * (1 - HIT.finale.trip * finale()) && e.state === 'up' && e.grace <= 0) {
         const lead = Math.hypot(a.vx, a.vz) > Math.hypot(b.vx, b.vz) ? a : b;
         const power = sweep + T * 0.06;
-        const m = massOf(e) > 1 ? 1.6 : 1;
+        const m = hitMassOf(e);
         const throwBy = (power * HIT.tripScale * between(HIT.heat)) / m;
         e.vx += nx * throwBy;
         e.vz += nz * throwBy;
@@ -245,14 +311,19 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     const dx = b.x - a.x;
     const dz = b.z - a.z;
     const d = Math.hypot(dx, dz) || 1e-6;
-    const overlap = BODY.radius * 2 - d;
+    const speedA = Math.hypot(a.vx, a.vz);
+    const speedB = Math.hypot(b.vx, b.vz);
+    const friendly = a.team === b.team;
+    const missile = !friendly && (a.missile || b.missile);
+    const overlap = BODY.radius * 2 + (missile ? HIT.slamReach : 0) - d;
     if (overlap <= 0) return;
     // An anchor ducks, so its own partner can be slung straight over the top.
     if (a.team === b.team && (a.duck > 0 || b.duck > 0)) return;
     const nx = dx / d;
     const nz = dz / d;
-    const ma = massOf(a);
-    const mb = massOf(b);
+    const mass = missile ? hitMassOf : massOf;
+    const ma = mass(a);
+    const mb = mass(b);
     a.x -= (nx * overlap * mb) / (ma + mb);
     a.z -= (nz * overlap * mb) / (ma + mb);
     b.x += (nx * overlap * ma) / (ma + mb);
@@ -262,21 +333,19 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     const vb = b.vx * nx + b.vz * nz;
     const closing = va - vb;
     if (closing <= 0) return;
-    const speedA = Math.hypot(a.vx, a.vz);
-    const speedB = Math.hypot(b.vx, b.vz);
-    const j = ((1 + HIT.restitution) * closing) / (1 / ma + 1 / mb);
+    const j = ((1 + HIT.restitution) * closing * (missile ? between(HIT.slamPush) : 1)) / (1 / ma + 1 / mb);
     a.vx -= (j / ma) * nx;
     a.vz -= (j / ma) * nz;
     b.vx += (j / mb) * nx;
     b.vz += (j / mb) * nz;
 
-    const friendly = a.team === b.team;
-    const hard = closing > (friendly ? 11 : 6.5);
-    const strike = (from, to, speed, sx, sz) => {
-      if (!hard || speed < BODY.launchSpeed || to.grace > 0 || to.state !== 'up') return false;
+    const ease = friendly ? 1 : 1 - HIT.finale.slam * finale();
+    const hard = closing > (friendly ? 11 : HIT.slamSpeed * ease);
+    const strike = (from, to, flying, sx, sz) => {
+      if (!hard || !flying || to.grace > 0 || to.state !== 'up') return false;
       const extra = (closing * (HIT.slamScale - 1) + 2) * between(HIT.heat);
-      to.vx += (sx * extra) / massOf(to);
-      to.vz += (sz * extra) / massOf(to);
+      to.vx += (sx * extra) / hitMassOf(to);
+      to.vz += (sz * extra) / hitMassOf(to);
       to.vy = HIT.slamLift * clamp(closing / 11, 0.6, 1.4);
       to.y = 0.03;
       knock(to, from, friendly ? 'friendly' : 'slam', closing);
@@ -284,8 +353,10 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       return true;
     };
     // Judge both from the speeds before the crash, so two flying socks floor each other.
-    const hitB = strike(a, b, speedA, nx, nz);
-    const hitA = strike(b, a, speedB, -nx, -nz);
+    const flyA = a.missile || speedA > BODY.launchSpeed * ease;
+    const flyB = b.missile || speedB > BODY.launchSpeed * ease;
+    const hitB = strike(a, b, flyA, nx, nz);
+    const hitA = strike(b, a, flyB, -nx, -nz);
     if (!hitA && !hitB && closing > 2.5) emit('bump', { seat: a.id, by: b.id, power: closing, x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 });
   }
 
@@ -301,6 +372,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     if (onFeet(mate)) {
       b.state = 'dangle';
       b.hang = Math.max(0, -b.y);
+      b.heft = 1 + (rng() * 2 - 1) * DANGLE.luck;
       emit('dangle', { seat: b.id, by: recent?.seat ?? null, how: recent?.how ?? 'self', x: b.x, z: b.z });
       return;
     }
@@ -327,7 +399,8 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     const mate = bodies[partnerOf(b.id)];
     const edge = b.rimInner ? arena.hole : arena.radius;
     const away = b.rimInner ? -1 : 1;
-    if (mate.state === 'up' && mate.bracing) b.hang -= DANGLE.haulSpeed * between(DANGLE.tire) * STEP;
+    const hauled = mate.state === 'up' && mate.bracing;
+    if (hauled) b.hang -= DANGLE.haulSpeed * between(DANGLE.tire) * STEP;
     else if (b.bracing) b.hang -= DANGLE.climbSpeed * STEP;
     else if (b.hang < DANGLE.depth) b.hang = Math.min(DANGLE.depth, b.hang + DANGLE.dropSpeed * STEP);
 
@@ -359,7 +432,7 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     // The weight is a drift, not a force: legs that can stop a sprint would cancel
     // any force completely until it suddenly won.
     const hold = mate.bracing ? DANGLE.braceDrag : 1;
-    const tow = (DANGLE.drag + DANGLE.dragGrowth * b.stateTime) * far * hold;
+    const tow = (DANGLE.drag + DANGLE.dragGrowth * b.stateTime) * far * hold * b.heft;
     mate.towX = (dx / d) * tow;
     mate.towZ = (dz / d) * tow;
     if (d > ROPE.rest && mate.y < 0.05) {
@@ -371,7 +444,8 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
     if (b.hang <= 0 && b.stateTime > 0.35) {
       b.state = 'up';
       b.stateTime = 0;
-      b.grace = 0.9;
+      b.roll = 0; // it may have gone over in the middle of a tumble
+      b.grace = DANGLE.grace;
       b.ropeGrace = 0.5;
       b.x = Math.cos(b.rim) * (edge - 0.5 * away);
       b.z = Math.sin(b.rim) * (edge - 0.5 * away);
@@ -379,11 +453,11 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       b.vy = 5;
       // Land on the floor that is left, not beyond it.
       const room = arena.hole > 0 ? (arena.radius - arena.hole) / 2 : arena.radius;
-      const fling = clamp((room - 0.5) / 0.42, 0.3, 4.5);
+      const fling = clamp((room - 0.5) / 0.42, 0.3, DANGLE.fling);
       b.vx = -Math.cos(b.rim) * fling * away;
       b.vz = -Math.sin(b.rim) * fling * away;
       b.hitBy = null;
-      emit('rescue', { seat: b.id, by: mate.id, x: b.x, z: b.z });
+      emit('rescue', { seat: b.id, by: hauled ? mate.id : null, x: b.x, z: b.z });
     }
   }
 
@@ -418,6 +492,8 @@ export function createSim({ seed = 1, arena: arenaId = 'lid' } = {}) {
       const input = inputs[b.id] || { x: 0, z: 0, pull: false };
       if (b.state !== 'fall') updateGrip(b, input);
       if (onFeet(b)) move(b, input);
+      const pace = Math.hypot(b.vx, b.vz);
+      b.missile = onFeet(b) && pace > (b.missile ? BODY.landSpeed : BODY.launchSpeed);
       b.towX = b.towZ = 0;
     }
     ropeForces(0);

@@ -44,8 +44,9 @@ nextRadius|null, dropIn|null}`; nextRadius means the ring outside it is about to
 ## Events (from sim.drain())
 `{type, time, ...}`: pull{seat,stretch} clothesline{seat(victim),by,power,x,z} slam{same}
 bonk{same, hit own partner} bump{seat,by,power,x,z} land{seat,power} dangle{seat,by|null,how}
-rescue{seat,by} out{team,seat,by|null,how} shrinkWarn{radius} shrink{radius} roundOver{winner|null}.
+rescue{seat,by|null if it climbed back alone} out{team,seat,by|null,how} shrinkWarn{radius} shrink{radius} roundOver{winner|null}.
 `by` may be null for `dragged` too, when nobody hit the pair first. `how`: clothesline | slam | friendly | dragged | self. Power is about 5 (light) to 20 (huge).
+The result card also has `floor` (the edge fell away) and `friendly`, which `src/match/banter.js` works out when the sim says `self`.
 
 ## Module APIs
 - `src/ai.js`: `createAI({seat, level: 0|1|2, seed})` -> `{ think(sim, humanSeats) -> {x,z,pull} }`, called every STEP.

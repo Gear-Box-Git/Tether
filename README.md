@@ -12,7 +12,7 @@ There is nothing to install or build. You need Node 20 or later for the little s
 | | Move | Pull |
 |---|---|---|
 | Keyboard, player 1 | W A S D | Space |
-| Keyboard, player 2 | Arrow keys | Enter, right Shift or right Ctrl |
+| Keyboard, player 2 | Arrow keys | Enter or right Shift |
 | Gamepad | Stick or d-pad | Any face button or trigger |
 | Touch | Left thumb | Pull button |
 

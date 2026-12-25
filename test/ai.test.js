@@ -74,3 +74,39 @@ test('the partner hauls a dangling human at once', () => {
   assert.ok(fell !== null && hauled !== null && hauled - fell < 0.5, `fell ${fell}, hauled ${hauled}`);
   assert.ok(events.some((e) => e.type === 'rescue' && e.seat === 0));
 });
+
+test('standing still and holding pull slings the partner into an enemy', () => {
+  // The first thing a new player tries. The partner has to have the line ready.
+  let hits = 0;
+  for (const [x, z] of [[4, 0], [3.5, 2], [0, 4], [-3, 3]]) {
+    const sim = createSim({ seed: 2 });
+    [[0, 0], [0.5, -2.5], [x, z], [x * 1.7, z * 1.7]].forEach(([bx, bz], i) => Object.assign(sim.bodies[i], { x: bx, z: bz }));
+    const ai = createAI({ seat: 1, level: 1, seed: 4 });
+    let hit = false;
+    while (sim.time < 4) {
+      const mate = sim.bodies[1];
+      const ready = Math.hypot(mate.x, mate.z) > 4;
+      sim.step([{ x: 0, z: 0, pull: sim.bodies[0].bracing || ready }, ai.think(sim, [0]), still, still]);
+      if (sim.drain().some((e) => e.type === 'slam' && e.by === 1)) hit = true;
+    }
+    if (hit) hits++;
+  }
+  assert.ok(hits >= 3, `${hits} of 4`);
+});
+
+test('a human who fights the sling is left to run', () => {
+  const sim = createSim({ seed: 2 });
+  const ai = createAI({ seat: 1, level: 1, seed: 4 });
+  let yanks = 0;
+  while (sim.time < 14) {
+    // Always run from the enemy, who is held still in the middle.
+    const [me] = sim.bodies;
+    Object.assign(sim.bodies[2], { x: 0, z: 0, vx: 0, vz: 0, state: 'up' });
+    Object.assign(sim.bodies[3], { x: 1, z: 1, vx: 0, vz: 0, state: 'up' });
+    const r = Math.hypot(me.x, me.z) || 1;
+    const out = r > 6.5 ? 0 : 1;
+    sim.step([{ x: (me.x * out - me.z) / r, z: (me.z * out + me.x) / r, pull: false }, ai.think(sim, [0]), still, still]);
+    for (const e of sim.drain()) if (e.type === 'pull' && e.seat === 1 && e.stretch > 0.5) yanks++;
+  }
+  assert.ok(yanks <= 3, `yanked ${yanks} times`);
+});

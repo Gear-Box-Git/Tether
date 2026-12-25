@@ -7,12 +7,14 @@ import { createHelp, createSeats } from './sheets.js';
 import { loadChoices, saveChoices } from './setup.js';
 import { createTitle } from './title.js';
 
+// Read after the losers' name: "Dots: slammed over the edge".
 const HOW = {
-  clothesline: 'Clotheslined over the edge',
-  slam: 'Slammed over the edge',
-  friendly: 'Knocked off by their own partner',
-  dragged: 'Dragged over by their own partner',
-  self: 'Went over without any help',
+  clothesline: 'clotheslined over the edge',
+  slam: 'slammed over the edge',
+  friendly: 'knocked off by their own partner',
+  dragged: 'dragged over by their own partner',
+  floor: 'shaken off with the edge',
+  self: 'over the edge without any help',
 };
 // Long enough that a player still hammering pull cannot skip a card before seeing it.
 const CARD_GUARD = 650;
@@ -172,6 +174,9 @@ export function createUI(root, { input, audio, actions }) {
   addEventListener('keydown', (e) => e.key === 'Tab' && root.classList.add('show-focus'), true);
   addEventListener('pointerdown', () => root.classList.remove('show-focus'), true);
 
+  // Browsers only allow sound after a press, and phones can take it away again mid-game.
+  for (const type of ['pointerup', 'keydown']) addEventListener(type, (e) => e.repeat || audio?.unlock?.(), true);
+
   // Keep Tab inside whatever is open.
   root.addEventListener('keydown', (e) => {
     const layer = topLayer();
@@ -293,7 +298,7 @@ export function createUI(root, { input, audio, actions }) {
     const team = known(winner);
     const n = roundNumber(rounds);
     const head = team === null ? 'Dead heat' : `${TEAMS[team].name} win`;
-    const why = team === null ? 'Everybody went over at once' : HOW[how] || '';
+    const why = team === null ? 'Everybody went over at once' : HOW[how] ? `${TEAMS[1 - team].name}: ${HOW[how]}` : '';
     openCard(
       `round team-${team ?? 'none'}`,
       `<div class="result-card">
@@ -306,7 +311,7 @@ export function createUI(root, { input, audio, actions }) {
     );
   }
 
-  function matchCard({ winner, line, scores, how, target = 3 }) {
+  function matchCard({ winner, line, scores, target = 3 }) {
     const team = known(winner) ?? (scores[0] >= scores[1] ? 0 : 1);
     const head = `${TEAMS[team].name} win the match`;
     openCard(
@@ -314,7 +319,7 @@ export function createUI(root, { input, audio, actions }) {
       `<div class="result-card">
         <div class="rosette">${roundBurst('var(--yellow)', 24)}${use(`face-${team}`, 'sock left')}${use(`face-${team}`, 'sock right')}</div>
         <div class="headline"><h2>${TEAMS[team].name} win the match!</h2></div>
-        ${line ? `<p class="joke">${safe(line)}</p>` : HOW[how] ? `<p class="joke">${HOW[how]}</p>` : ''}
+        ${line ? `<p class="joke">${safe(line)}</p>` : ''}
         ${scoreboard(scores, target, team)}
         <div class="pair-buttons"><button type="button" class="big-button" data-do="rematch" data-first>Rematch</button>
         <button type="button" class="text-button" data-do="quit"><span>Menu</span></button></div>

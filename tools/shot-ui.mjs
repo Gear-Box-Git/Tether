@@ -144,10 +144,10 @@ async function test() {
 
   await page.evaluate(() => { ui.showHud(match); play(3); });
   await page.keyboard.down('KeyW'); await page.keyboard.down('Space');
-  await page.keyboard.down('ArrowRight'); await page.keyboard.down('ControlRight');
+  await page.keyboard.down('ArrowRight'); await page.keyboard.down('ShiftRight');
   const [a, b] = [await read(page, 'wasd'), await read(page, 'arrows')];
   ok('two people share the keyboard', a.z === -1 && a.pull && b.x === 1 && b.pull, JSON.stringify([a, b]));
-  await page.keyboard.up('ControlRight');
+  await page.keyboard.up('ShiftRight');
   await page.evaluate(() => dispatchEvent(new Event('blur')));
   ok('blur lets go of everything', !(await read(page, 'any')).pull);
   for (const k of ['KeyW', 'Space', 'ArrowRight']) await page.keyboard.up(k);

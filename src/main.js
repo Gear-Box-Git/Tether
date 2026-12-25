@@ -41,7 +41,6 @@ function start() {
   let freeze = 0; // a beat of stillness on a big hit
   let slow = 1;
   let counted = 0;
-  let decided = null; // the `out` event that lost the round
   let replay = null;
   let podium = null;
   let podiumEvents = null;
@@ -81,7 +80,6 @@ function start() {
     before = after = sim.view();
     owed = freeze = 0;
     slow = 1;
-    decided = null;
     renderer.setArena(arena);
     renderer.setSeats(seats);
     recorder.clear();
@@ -148,7 +146,7 @@ function start() {
 
   function showCard() {
     const { winner } = sim.result;
-    const how = winner === null ? 'draw' : decided?.how ?? 'self';
+    const how = winner === null ? 'draw' : banter.how();
     podium = standWinners(after, winner);
     podiumEvents = [{ type: 'roundOver', winner, time: podium.time }];
     replay = null;
@@ -161,7 +159,7 @@ function start() {
     const card = { winner, how, scores: [...match.scores], target: TARGET };
     if (winner !== null && match.scores[winner] >= TARGET) {
       audio.stinger(onlyLosers ? 'roundLose' : 'matchWin');
-      ui.matchCard({ ...card, line: banter.award() });
+      ui.matchCard({ ...card, line: banter.award(people.length === 1 ? people[0] : null) });
     } else {
       audio.stinger(winner === null ? 'draw' : onlyLosers ? 'roundLose' : 'roundWin');
       ui.roundCard({ ...card, line: banter.joke(how), rounds: match.round });
@@ -200,10 +198,7 @@ function start() {
   function react(events) {
     for (const e of events) {
       if ((e.type === 'slam' || e.type === 'clothesline') && e.power > 10) freeze = Math.max(freeze, 0.055);
-      if (e.type === 'out') {
-        decided ??= e;
-        slow = 0.4;
-      }
+      if (e.type === 'out') slow = 0.4;
       const device = (seat) => (seat != null && match.seats[seat].kind === 'human' ? match.seats[seat].device : null);
       if (['slam', 'clothesline', 'bonk', 'dangle'].includes(e.type)) {
         const strength = Math.min(1, (e.power ?? 10) / 14);
